@@ -1,0 +1,86 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: hispanocomply_db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hispanocomply}
+      POSTGRES_USER: ${POSTGRES_USER:-hispano}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hispano_pwd}
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hispano} -d ${POSTGRES_DB:-hispanocomply}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: hispanocomply_redis
+    ports:
+      - "6379:6379"
+
+  api:
+    build:
+      context: ./apps/api
+    container_name: hispanocomply_api
+    environment:
+      DATABASE_URL: "postgresql+psycopg://hispano:hispano_pwd@db:5432/hispanocomply"
+      REDIS_URL: "redis://redis:6379/0"
+      API_HOST: "0.0.0.0"
+      API_PORT: "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./apps/api:/app
+    command: >
+      bash -lc "uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  worker:
+    build:
+      context: ./apps/api
+    container_name: hispanocomply_worker
+    environment:
+      DATABASE_URL: "postgresql+psycopg://hispano:hispano_pwd@db:5432/hispanocomply"
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - ./apps/api:/app
+    command: >
+      bash -lc "celery -A app.workers.celery_app.celery_app worker -l info"
+
+  web:
+    build:
+      context: ./apps/web
+    container_name: hispanocomply_web
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      # 這個給 server-side 用：容器內要用 api:8000
+      API_URL_INTERNAL: "http://api:8000"
+      # 這個給 browser 用：你的瀏覽器在 Windows/WSL 看的是 localhost:8000
+      NEXT_PUBLIC_API_URL: "http://localhost:8000"
+      NODE_ENV: "development"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./apps/web:/app
+      - /app/node_modules
+      - /app/.next
+    command: >
+      sh -lc "npm install && npm run dev -- -H 0.0.0.0 -p 3000"
+
+volumes:
+  db_data:
